@@ -141,7 +141,7 @@ public class Proto {
             System.arraycopy(p, off, chunk, 0, len);
             if (s.write(chunk) < 0) throw new IOException("串口写入失败");
             off += len;
-            try { Thread.sleep(1); } catch (InterruptedException ignored) { }
+            try { Thread.sleep(2); } catch (InterruptedException ignored) { }
         }
     }
 
@@ -190,13 +190,14 @@ public class Proto {
         }
     }
 
-    public byte[] eepromRead(int address, int size) throws IOException {
+    /** 单包读取，不做重试。 */
+    public byte[] eepromReadOnce(int address, int size) throws IOException {
         if ("official".equals(protocol)) {
             byte[] p = new byte[]{0x1b, 0x05, 0x08, 0x00,
                     (byte) (address & 0xFF), (byte) ((address >> 8) & 0xFF), (byte) size, 0x00,
                     (byte) 0xff, (byte) 0xff, (byte) 0xff, (byte) 0xff};
             sendPacket(p);
-            byte[] r = readPacket(0x1c, 3000);
+            byte[] r = readPacket(0x1c, 1500);
             if ((r[6] & 0xFF) != (size & 0xFF)) throw new IOException("读回长度不符");
             return copyOfRange(r, 8, 8 + size);
         }
@@ -205,11 +206,87 @@ public class Proto {
                 (byte) 0xff, (byte) 0xff, (byte) 0xff, (byte) 0xff,
                 (byte) (address & 0xFF), (byte) ((address >> 8) & 0xFF)};
         sendPacket(p);
-        byte[] r = readPacket(0x1c, 3000);
-        return copyOfRange(r, 8, 8 + Math.min(size, Math.max(0, r.length - 8)));
+        byte[] r = readPacket(0x1c, 1500);
+        if (r.length < 8) throw new IOException("读回数据过短");
+        int room = r.length - 8;
+        if (room < size) throw new IOException("读回数据不全");
+        return copyOfRange(r, 8, 8 + size);
     }
 
-    public void eepromWrite(int address, byte[] data, int size) throws IOException {
+    /** 固件按 0x100 页管理，一次请求不能跨页，跨界就拆成两段。 */
+    static final int PAGE = 0x100;
+
+    public byte[] eepromRead(int address, int size) throws IOException {
+        // 电台固件只认 1~8 / 0x40 / 0x80 这几种长度，其余（0x10、0x24…）一律按 8 字节切
+        if (size > 8 && size != 0x40 && size != 0x80) {
+            byte[] out = new byte[size];
+            int done = 0;
+            while (done < size) {
+                int n = Math.min(8, size - done);
+                byte[] d = eepromRead(address + done, n);
+                System.arraycopy(d, 0, out, done, d.length);
+                done += d.length;
+            }
+            return out;
+        }
+        int off = address & (PAGE - 1);
+        int remain = PAGE - off;
+        if (size > remain) {
+            byte[] a = eepromRead(address, remain);
+            byte[] b = eepromRead(address + remain, size - remain);
+            byte[] out = new byte[a.length + b.length];
+            System.arraycopy(a, 0, out, 0, a.length);
+            System.arraycopy(b, 0, out, a.length, b.length);
+            return out;
+        }
+        return eepromReadRetry(address, size);
+    }
+
+    /** 读一块：失败丢缓冲、重发，最多 3 次。 */
+    public byte[] eepromReadRetry(int address, int size) throws IOException {
+        IOException last = null;
+        for (int attempt = 0; attempt < 3; attempt++) {
+            try {
+                byte[] d = eepromReadOnce(address, size);
+                try { Thread.sleep(5); } catch (InterruptedException ignored) { }  // 让总线喘口气
+                return d;
+            } catch (IOException e) {
+                last = e;
+                resetBuffer();
+                drain(120);
+                try { Thread.sleep(50); } catch (InterruptedException ignored) { }
+            }
+        }
+        throw new IOException("读 0x" + Integer.toHexString(address) + "（" + Integer.toHexString(size) + "B）失败（重试 3 次）："
+                + (last == null ? "" : last.getMessage()));
+    }
+
+    /** 读块大小：0x80 能用就快一倍，不能用退回 0x40。 */
+    public int readBlock = 0x40;
+
+    /** 连上后探一次：固件支不支持一次读 0x80 字节。 */
+    public void detectReadBlock() {
+        readBlock = 0x40;
+        try {
+            byte[] d = eepromReadOnce(0, 0x80);
+            if (d.length >= 0x80) readBlock = 0x80;
+        } catch (IOException e) {
+            readBlock = 0x40;
+        }
+    }
+
+    /** 把串口里残余字节抽干，避免半包污染下一次读。 */
+    public void drain(int ms) {
+        byte[] tmp = new byte[256];
+        long deadline = System.currentTimeMillis() + ms;
+        while (System.currentTimeMillis() < deadline) {
+            int n = s.read(tmp, 40);
+            if (n <= 0) break;
+        }
+    }
+
+    /** 单包写入，不做重试。 */
+    public void eepromWriteOnce(int address, byte[] data, int size) throws IOException {
         byte[] body = new byte[Math.min(size, data.length)];
         System.arraycopy(data, 0, body, 0, body.length);
         byte[] head;
@@ -218,8 +295,10 @@ public class Proto {
                     (byte) (address & 0xFF), (byte) ((address >> 8) & 0xFF), (byte) size, 0x01,
                     (byte) 0xff, (byte) 0xff, (byte) 0xff, (byte) 0xff};
         } else {
+            // losehu 写入头照站点原样：帧内长度恒 0x1c，[6]=size+2，[7]=0x00
             head = new byte[]{0x38, 0x05, 0x1c, 0x00,
-                    (byte) ((address >> 16) & 0xFF), (byte) ((address >> 24) & 0xFF), (byte) ((size + 2) & 0xFF), 0x00,
+                    (byte) ((address >> 16) & 0xFF), (byte) ((address >> 24) & 0xFF),
+                    (byte) (size + 2), 0x00,
                     (byte) 0xff, (byte) 0xff, (byte) 0xff, (byte) 0xff,
                     (byte) (address & 0xFF), (byte) ((address >> 8) & 0xFF)};
         }
@@ -228,6 +307,50 @@ public class Proto {
         System.arraycopy(body, 0, p, head.length, body.length);
         sendPacket(p);
         readPacket(0x1e, 3000);
+    }
+
+    /** 写：同样按 0x100 页拆分。 */
+    public void eepromWrite(int address, byte[] data, int size) throws IOException {
+        int n0 = Math.min(size, data.length);
+        if (n0 > 8 && n0 != 0x40 && n0 != 0x80) {
+            int done = 0;
+            while (done < n0) {
+                int n = Math.min(8, n0 - done);
+                byte[] part = new byte[n];
+                System.arraycopy(data, done, part, 0, n);
+                eepromWrite(address + done, part, n);
+                done += n;
+            }
+            return;
+        }
+        int n = Math.min(size, data.length);
+        int off = address & (PAGE - 1);
+        int remain = PAGE - off;
+        if (n > remain) {
+            eepromWriteRetry(address, data, remain);
+            byte[] rest = Arrays.copyOfRange(data, remain, n);
+            eepromWrite(address + remain, rest, rest.length);
+            return;
+        }
+        eepromWriteRetry(address, data, n);
+    }
+
+    /** 写一块：失败丢缓冲、重发，最多 3 次（同块重写是幂等的）。 */
+    public void eepromWriteRetry(int address, byte[] data, int size) throws IOException {
+        IOException last = null;
+        for (int attempt = 0; attempt < 3; attempt++) {
+            try {
+                eepromWriteOnce(address, data, size);
+                return;
+            } catch (IOException e) {
+                last = e;
+                resetBuffer();
+                drain(120);
+                try { Thread.sleep(50); } catch (InterruptedException ignored) { }
+            }
+        }
+        throw new IOException("写 0x" + Integer.toHexString(address) + " 失败（重试 3 次）："
+                + (last == null ? "" : last.getMessage()));
     }
 
     public byte[] sharedRead(int address, int size) throws IOException {

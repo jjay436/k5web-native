@@ -450,6 +450,17 @@ public class ChannelPage extends Page {
 
     private void exportCsv() {
         if (!Data.channelsLoaded) { needLoaded(); return; }
+        String name = "K5信道_" + new java.text.SimpleDateFormat("MMdd_HHmm", java.util.Locale.US).format(new java.util.Date()) + ".csv";
+        try {
+            if (saveToDownload(name, "text/csv", csvBytes())) {
+                Ui.alert(app, "已导出 " + Data.usedCount() + " 条",
+                        "CSV 存到了「下载/K5/" + name + "」，用 Excel / WPS 打开即可（UTF-8 带 BOM，中文不会乱码）。");
+                return;
+            }
+        } catch (Exception e) {
+            Ui.alert(app, "导出失败", String.valueOf(e.getMessage()));
+            return;
+        }
         android.content.Intent i = new android.content.Intent(android.content.Intent.ACTION_CREATE_DOCUMENT);
         i.addCategory(android.content.Intent.CATEGORY_OPENABLE);
         i.setType("text/csv");
@@ -461,9 +472,6 @@ public class ChannelPage extends Page {
         android.content.Intent i = new android.content.Intent(android.content.Intent.ACTION_GET_CONTENT);
         i.addCategory(android.content.Intent.CATEGORY_OPENABLE);
         i.setType("*/*");
-        i.putExtra(android.content.Intent.EXTRA_MIME_TYPES, new String[]{
-                "text/*", "application/octet-stream", "application/vnd.ms-excel",
-                "application/zip", "application/json"});
         app.startActivityForResult(i, REQ_PICK);
     }
 
@@ -472,7 +480,7 @@ public class ChannelPage extends Page {
         if (req == REQ_SAVE) {
             writeCsv(uri);
         } else if (req == REQ_PICK) {
-            readCsv(uri);
+            readTable(uri);
         } else if (req == REQ_SAVE_X) {
             writeXlsx(uri);
         } else if (req == REQ_PICK_X) {
@@ -485,6 +493,16 @@ public class ChannelPage extends Page {
     private void exportXlsx() {
         if (Data.channels.isEmpty()) {
             Ui.alert(app, "还没有信道", "先读电台或导入一份信道包再来导出。");
+            return;
+        }
+        String name = "K5信道_" + new java.text.SimpleDateFormat("MMdd_HHmm", java.util.Locale.US).format(new java.util.Date()) + ".xlsx";
+        try {
+            if (saveToDownload(name, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", ChSheet.exportXlsx())) {
+                Ui.alert(app, "已导出 " + Data.usedCount() + " 条", "xlsx 存到了「下载/K5/" + name + "」。");
+                return;
+            }
+        } catch (Exception e) {
+            Ui.alert(app, "导出失败", String.valueOf(e.getMessage()));
             return;
         }
         android.content.Intent i = new android.content.Intent(android.content.Intent.ACTION_CREATE_DOCUMENT);
@@ -522,125 +540,125 @@ public class ChannelPage extends Page {
         android.content.Intent i = new android.content.Intent(android.content.Intent.ACTION_GET_CONTENT);
         i.addCategory(android.content.Intent.CATEGORY_OPENABLE);
         i.setType("*/*");
-        i.putExtra(android.content.Intent.EXTRA_MIME_TYPES, new String[]{
-                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                "application/vnd.ms-excel", "application/octet-stream", "*/*"});
         app.startActivityForResult(i, REQ_PICK_X);
     }
 
-    private void readXlsx(final android.net.Uri uri) {
+    private void readXlsx(android.net.Uri uri) { readTable(uri);
+    }
+
+    /** 生成 CSV（UTF-8 带 BOM）。 */
+    private byte[] csvBytes() throws Exception {
+        StringBuilder sb = new StringBuilder();
+        sb.append('\uFEFF').append(CSV_HEAD).append("\r\n");
+        for (int i = 0; i < Data.channels.size(); i++) {
+            Codeplug.Ch c = Data.channels.get(i);
+            if (!c.used) continue;
+            sb.append(i + 1).append(',')
+                    .append(q(c.name)).append(',')
+                    .append(fmt(c.rx)).append(',')
+                    .append(fmt(c.tx)).append(',')
+                    .append(c.mode == 0 ? "FM" : "AM").append(',')
+                    .append(c.bandwidth == 0 ? "窄带" : "宽带").append(',')
+                    .append(Codeplug.POWER[Math.max(0, Math.min(3, c.power))]).append(',')
+                    .append(q(toneText(c.rxTone, c.rxToneIdx))).append(',')
+                    .append(q(toneText(c.txTone, c.txToneIdx))).append(',')
+                    .append(Codeplug.STEP[Math.max(0, Math.min(Codeplug.STEP.length - 1, c.step))]).append(',')
+                    .append(c.scramb).append(',')
+                    .append(c.scanI ? "I" : (c.scanII ? "II" : ""))
+                    .append("\r\n");
+        }
+        return sb.toString().getBytes("UTF-8");
+    }
+
+    private void writeAll(android.net.Uri uri, byte[] data) throws Exception {
+        android.os.ParcelFileDescriptor fd = app.getContentResolver().openFileDescriptor(uri, "w");
+        if (fd == null) throw new Exception("打不开这个位置");
+        java.io.OutputStream out = new java.io.FileOutputStream(fd.getFileDescriptor());
+        out.write(data);
+        out.close();
+        fd.close();
+    }
+
+    /** 直接存到「下载/K5」，省掉系统选位置这一步；存不了就返回 false 走系统框。 */
+    private boolean saveToDownload(String name, String mime, byte[] data) {
+        if (android.os.Build.VERSION.SDK_INT < 29) return false;
+        try {
+            android.content.ContentValues cv = new android.content.ContentValues();
+            cv.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, name);
+            cv.put(android.provider.MediaStore.MediaColumns.MIME_TYPE, mime);
+            cv.put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, "Download/K5");
+            android.net.Uri uri = app.getContentResolver()
+                    .insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
+            if (uri == null) return false;
+            writeAll(uri, data);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private void writeCsv(android.net.Uri uri) {
+        try {
+            writeAll(uri, csvBytes());
+            Ui.alert(app, "已导出 " + Data.usedCount() + " 条", "CSV 已存到你选的位置。用 Excel / WPS 打开即可（UTF-8，带 BOM，中文不会乱码）。");
+        } catch (Exception e) {
+            Ui.alert(app, "导出失败", String.valueOf(e.getMessage()));
+        }
+    }
+
+    /** 导入表格：CSV 和 xlsx 都走这里，按文件头自动认。 */
+    private void readTable(final android.net.Uri uri) {
         final int[] cnt = new int[1];
-        app.runTask("导入 Excel", new Main.Task() {
+        final String[] kind = new String[1];
+        app.runTask("导入表格", new Main.Task() {
             @Override public void run(Main.Progress p) throws Exception {
                 p.on(20, "读文件");
-                java.io.InputStream in = app.getContentResolver().openInputStream(uri);
-                byte[] data = Net.readAll(in);
-                if (data.length == 0) throw new Exception("读到的文件是空的。");
-                p.on(60, "解析表格");
-                cnt[0] = ChSheet.importXlsx(data);
+                byte[] raw = readBytes(uri);
+                if (raw.length == 0) throw new Exception("读到的文件是空的。");
+                boolean zip = raw.length > 3 && raw[0] == 'P' && raw[1] == 'K';
+                if (zip) {
+                    kind[0] = "Excel";
+                    p.on(60, "解析表格");
+                    cnt[0] = ChSheet.importXlsx(raw);
+                } else {
+                    kind[0] = "CSV";
+                    int nul = 0;
+                    for (int k = 0; k < raw.length && k < 4096; k++) if (raw[k] == 0) nul++;
+                    if (nul > 8) throw new Exception("这个文件既不是 xlsx（Excel）也不是文本 CSV，换一个试试。");
+                    String text = new String(raw, "UTF-8");
+                    if (text.startsWith("\uFEFF")) text = text.substring(1);
+                    p.on(60, "解析表格");
+                    cnt[0] = applyCsv(text);
+                }
                 p.on(100, "完成");
             }
         }, new Runnable() {
             @Override public void run() {
                 renderList();
-                Ui.alert(app, "导入 " + cnt[0] + " 条", "按表格顺序填进信道槽位，确认无误再点「写入电台」。");
+                Ui.alert(app, "导入 " + cnt[0] + " 条", "来源是 " + kind[0]
+                        + "，已按「序号」写进对应槽位，确认无误再点「写入电台」。");
             }
         }, new Main.TaskFail() {
             @Override public void run(String msg) { Ui.alert(app, "导入失败", msg); }
         });
     }
 
-    private void writeCsv(android.net.Uri uri) {
+    /** 读一个 SAF Uri 的全部字节，取不到就按名字回 Download 目录再读一次。 */
+    private byte[] readBytes(android.net.Uri uri) {
+        byte[] raw = new byte[0];
         try {
-            StringBuilder sb = new StringBuilder();
-            sb.append('\uFEFF').append(CSV_HEAD).append("\r\n");
-            int n = 0;
-            for (int i = 0; i < Data.channels.size(); i++) {
-                Codeplug.Ch c = Data.channels.get(i);
-                if (!c.used) continue;
-                n++;
-                sb.append(i + 1).append(',')
-                        .append(q(c.name)).append(',')
-                        .append(fmt(c.rx)).append(',')
-                        .append(fmt(c.tx)).append(',')
-                        .append(c.mode == 0 ? "FM" : "AM").append(',')
-                        .append(c.bandwidth == 0 ? "窄带" : "宽带").append(',')
-                        .append(Codeplug.POWER[Math.max(0, Math.min(3, c.power))]).append(',')
-                        .append(q(toneText(c.rxTone, c.rxToneIdx))).append(',')
-                        .append(q(toneText(c.txTone, c.txToneIdx))).append(',')
-                        .append(Codeplug.STEP[Math.max(0, Math.min(Codeplug.STEP.length - 1, c.step))]).append(',')
-                        .append(c.scramb).append(',')
-                        .append(c.scanI ? "I" : (c.scanII ? "II" : ""))
-                        .append("\r\n");
+            java.io.InputStream in = app.getContentResolver().openInputStream(uri);
+            raw = Net.readAll(in);
+        } catch (Exception ignored) { }
+        if (raw.length > 0) return raw;
+        String name = UriName(uri);
+        if (name != null) {
+            java.io.File f = new java.io.File("/sdcard/Download", name);
+            if (f.exists() && f.length() > 0) {
+                try { raw = Net.readAll(new java.io.FileInputStream(f)); } catch (Exception ignored) { }
             }
-            android.os.ParcelFileDescriptor fd = app.getContentResolver().openFileDescriptor(uri, "w");
-            if (fd == null) throw new Exception("打不开这个位置");
-            java.io.OutputStream out = new java.io.FileOutputStream(fd.getFileDescriptor());
-            out.write(sb.toString().getBytes("UTF-8"));
-            out.close();
-            fd.close();
-            Ui.alert(app, "已导出 " + n + " 条", "CSV 已存到你选的位置。用 Excel / WPS 打开即可（UTF-8，带 BOM，中文不会乱码）。");
-        } catch (Exception e) {
-            Ui.alert(app, "导出失败", String.valueOf(e.getMessage()));
         }
-    }
-
-    private void readCsv(final android.net.Uri uri) {
-        final int[] cnt = new int[1];
-        app.runTask("导入 CSV", new Main.Task() {
-            private int count;
-            @Override
-            public void run(Main.Progress p) throws Exception {
-                p.on(15, "读文件");
-                java.io.InputStream in = app.getContentResolver().openInputStream(uri);
-                java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
-                byte[] buf = new byte[4096];
-                int n;
-                while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
-                in.close();
-                byte[] raw = bo.toByteArray();
-                String text = new String(raw, "UTF-8");
-                if (text.startsWith("\uFEFF")) text = text.substring(1);
-                csvInfo = "读到 " + raw.length + " 字节";
-                if (text.trim().isEmpty() && uri.getLastPathSegment() != null) {
-                    // 有些文件选择器给的 Uri 取不到内容，退回按显示名去 Download 目录读
-                    String name = UriName(uri);
-                    if (name != null) {
-                        java.io.File f = new java.io.File("/sdcard/Download", name);
-                        if (f.exists() && f.length() > 0) {
-                            java.io.FileInputStream fi = new java.io.FileInputStream(f);
-                            java.io.ByteArrayOutputStream bo2 = new java.io.ByteArrayOutputStream();
-                            while ((n = fi.read(buf)) > 0) bo2.write(buf, 0, n);
-                            fi.close();
-                            raw = bo2.toByteArray();
-                            text = new String(raw, "UTF-8");
-                            if (text.startsWith("\uFEFF")) text = text.substring(1);
-                            csvInfo = "按文件名回读 " + raw.length + " 字节";
-                        }
-                    }
-                }
-                p.on(50, "解析");
-                int nul = 0;
-                for (int k = 0; k < raw.length && k < 4096; k++) if (raw[k] == 0) nul++;
-                if (nul > 8) {
-                    String nm = UriName(uri);
-                    throw new Exception("你选的这个文件不是文本文件（" + csvInfo
-                            + "，" + (nm == null ? "" : nm) + "）。\n请选 K5 导出的 .csv 表格。");
-                }
-                count = applyCsv(text);
-                cnt[0] = count;
-                p.on(100, "完成");
-            }
-        }, new Runnable() {
-            @Override
-            public void run() {
-                renderList();
-                Ui.alert(app, "导入 " + cnt[0] + " 条", "已按 CSV 里的「序号」写进对应槽位，确认无误再点「写入电台」。");
-            }
-        }, new Main.TaskFail() {
-            @Override
-            public void run(String msg) { Ui.alert(app, "导入失败", msg); }
-        });
+        return raw;
     }
 
     private int applyCsv(String text) throws Exception {

@@ -268,7 +268,10 @@ public class Codeplug {
         if (cb != null) cb.on(60, "读本机 ID");
         st.dtmfUp = Charset.decode(p.eepromRead(0xEF8, 16), cfg.charset);
         if (cb != null) cb.on(80, "读上线码");
-        st.dtmfDown = Charset.decode(p.eepromRead(0xF08, 16), cfg.charset);
+        byte[] down = new byte[16];
+        System.arraycopy(p.eepromRead(0xF08, 8), 0, down, 0, 8);
+        System.arraycopy(p.eepromRead(0xF10, 8), 0, down, 8, 8);
+        st.dtmfDown = Charset.decode(down, cfg.charset);
         if (cb != null) cb.on(90, "读下线码");
         st.localMdc = (p.eepromRead(0x01FFD, 1)[0] & 0xFF) != 0;
         if (cb != null) cb.on(100, "完成");
@@ -449,10 +452,15 @@ public class Codeplug {
 
     public static byte[] readRange(Proto p, int start, int end, Main.Progress cb) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        for (int i = start; i < end; i += 0x40) {
-            int size = Math.min(0x40, end - i);
+        int bs = Math.max(0x40, p.readBlock);
+        int i = start;
+        while (i < end) {
+            int size = Math.min(bs, end - i);
+            if (size < bs) size = Math.min(0x40, end - i);   // 尾巴用小块，避免未验证的长度
+            if (size <= 0) break;
             byte[] d = p.eepromRead(i, size);
             out.write(d, 0, d.length);
+            i += size;
             if (cb != null) cb.on((i - start) * 100 / Math.max(1, end - start), "读取");
         }
         return out.toByteArray();
@@ -468,28 +476,32 @@ public class Codeplug {
         }
     }
 
-    /** 容量探测：往尾部写随机 8 字节再读回，用完把原值写回去。 */
-    public static int probeSize(Proto p, Cfg cfg) {
+    /** 容量探测：照站点 check_eeprom 的顺序，写随机 8 字节读回校验，最后恢复原值。 */
+    public static int probeSize(Proto p, Cfg cfg) throws IOException {
         byte[] rnd = new byte[8];
         new java.util.Random().nextBytes(rnd);
         boolean ext = "losehu".equals(cfg.uart);
         int[] probes = ext ? new int[]{0x1FFF8, 0x3FFF8, 0x7FFF8} : new int[]{0xFFF8};
         int[] sizes = ext ? new int[]{0x20000, 0x40000, 0x80000} : new int[]{0x10000};
         int size = 0x2000;
+
+        // 先探 0：写不通就说明电台根本没进写模式，直接报错，别再瞎猜成 8KB
+        byte[] bk0 = p.eepromRead(0, 8);
+        p.eepromWrite(0, rnd, 8);
+        byte[] chk0 = p.eepromRead(0, 8);
+        p.eepromWrite(0, bk0, 8);
+        if (java.util.Arrays.equals(chk0, rnd)) size = 0x2000;
+
         for (int i = 0; i < probes.length; i++) {
             int addr = probes[i];
-            byte[] bk;
             try {
-                bk = p.eepromRead(addr, 8);
-            } catch (Exception e) {
-                break;
-            }
-            try {
+                byte[] bk = p.eepromRead(addr, 8);
                 p.eepromWrite(addr, rnd, 8);
                 byte[] chk = p.eepromRead(addr, 8);
                 if (java.util.Arrays.equals(chk, rnd)) size = sizes[i];
                 p.eepromWrite(addr, bk, 8);
-            } catch (Exception e) {
+            } catch (IOException e) {
+                // 这部分地址写不进（芯片没那么大），停在已知容量
                 break;
             }
         }

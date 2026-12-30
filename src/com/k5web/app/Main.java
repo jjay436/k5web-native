@@ -408,8 +408,12 @@ public class Main extends Activity {
     @Override
     protected void onActivityResult(int req, int res, android.content.Intent data) {
         super.onActivityResult(req, res, data);
-        if (res != RESULT_OK || data == null || data.getData() == null) return;
+        if (res != RESULT_OK || data == null) return;
         android.net.Uri uri = data.getData();
+        if (uri == null && data.getClipData() != null && data.getClipData().getItemCount() > 0) {
+            uri = data.getClipData().getItemAt(0).getUri();
+        }
+        if (uri == null) return;
         Page top = stack.peek();
         if (top instanceof ChannelPage) ((ChannelPage) top).onPickedFile(req, uri);
         else if (top instanceof BackupPage) ((BackupPage) top).onPickedFile(uri);
