@@ -32,6 +32,23 @@ public final class Net {
         }
     }
 
+    /** 只问服务器文件多大（工坊判断固件能不能装进这台机器用）。拿不到就返回 -1。 */
+    public static long headLength(String url) {
+        HttpURLConnection c = null;
+        try {
+            c = open(url, "HEAD");
+            int code = c.getResponseCode();
+            if (code < 200 || code >= 300) return -1;
+            String h = c.getHeaderField("Content-Length");
+            if (h == null || h.trim().isEmpty()) return -1;
+            return Long.parseLong(h.trim());
+        } catch (Exception e) {
+            return -1;
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
+
     public static String postForm(String url, String body) throws IOException {
         HttpURLConnection c = open(url, "POST");
         try {

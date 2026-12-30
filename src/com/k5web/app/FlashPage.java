@@ -77,7 +77,22 @@ public class FlashPage extends Page {
         });
         body.addView(go, Ui.cardLp(app, 12));
 
+        refreshFileInfo();   // 工坊「装载」是在页面 build 之前就把文件塞进来的，进页面时补一次显示
         return Ui.scroll(app, body);
+    }
+
+    /** 把 raw/fw 的状态刷到界面上（loadBytes 早于 build 时也能显示出来）。 */
+    private void refreshFileInfo() {
+        if (versionText == null) return;
+        if (raw == null || fw == null) {
+            versionText.setText("还没选文件");
+            if (crcText != null) crcText.setText("");
+            return;
+        }
+        versionText.setText("固件版本：" + (fw.version.isEmpty() ? "（未标注）" : fw.version)
+                + "｜" + (raw.length / 1024) + " KB");
+        crcText.setText(fw.crcOk ? "CRC 校验通过" : "CRC 校验不通过，这个文件可能不完整，别刷");
+        crcText.setTextColor(fw.crcOk ? Theme.OK : Theme.DANGER);
     }
 
     private void pickFile() {
@@ -104,8 +119,7 @@ public class FlashPage extends Page {
             crcText.setText(fw.crcOk ? "CRC 校验通过" : "CRC 校验不通过，这个文件可能不完整，别刷");
             crcText.setTextColor(fw.crcOk ? Theme.OK : Theme.DANGER);
         }
-        return fw.crcOk ? null : "CRC 校验没通过，建议别刷。";
-    }
+        return fw.crcOk ? null : "CRC 校验没通过，建议别刷。";    }
 
     /** Main 收到结果后转进来。 */
     public void onPickedFile(Uri uri) {

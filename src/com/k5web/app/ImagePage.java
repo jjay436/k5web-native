@@ -85,6 +85,17 @@ public class ImagePage extends Page {
         tools.addView(blank, glp2);
         c1.addView(tools);
 
+        LinearLayout readRow = Ui.row(app);
+        LinearLayout.LayoutParams rrlp = new LinearLayout.LayoutParams(-1, -2);
+        rrlp.topMargin = Theme.dp(app, 8);
+        readRow.setLayoutParams(rrlp);
+        TextView rd = Ui.chip(app, "从电台读取现有开机图", Theme.PRIMARY, Theme.SOFT);
+        rd.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { readFromRadio(); }
+        });
+        readRow.addView(rd, new LinearLayout.LayoutParams(-1, Theme.dp(app, 36)));
+        c1.addView(readRow);
+
         LinearLayout share = Ui.row(app);
         LinearLayout.LayoutParams shlp = new LinearLayout.LayoutParams(-1, -2);
         shlp.topMargin = Theme.dp(app, 8);
@@ -214,6 +225,59 @@ public class ImagePage extends Page {
             }
         }
         preview.invalidate();
+    }
+
+    /** 读出电台里现有那张 1024B 开机图，解码成 128×64 显示在预览里。 */
+    private void readFromRadio() {
+        if (!app.connected || app.cfg == null) {
+            Ui.alert(app, "先连电台", "点首页的连接，读到手台版本再回来。");
+            return;
+        }
+        final boolean official = app.cfg.uart.equals("official");
+        final boolean gb = app.cfg.charset.equals("gb2312");
+        if (official && !gb) {
+            Ui.alert(app, "这个版本没有", "原厂英文固件没有开机图区。");
+            return;
+        }
+        if (!official && !gb && !app.cfg.charset.equals("losehu")) {
+            Ui.alert(app, "这个版本不支持", "当前固件没有开机图区。");
+            return;
+        }
+        app.connect(new Runnable() {
+            @Override public void run() {
+                app.runTask("读开机画面", new Main.Task() {
+                    @Override public void run(Main.Progress p) throws Exception {
+                        final boolean uveGb = gb && app.version != null && app.version.toUpperCase().startsWith("UVE");
+                        final boolean shared = uveGb;
+                        final int pos = official ? 0x3008 : (gb ? (uveGb ? 0x0080 : 0x2080) : 0x1E350);
+                        p.on(5, "初始化");
+                        app.proto.eepromInit();
+                        app.proto.protocol = app.cfg.uart;
+                        byte[] raw = new byte[1024];
+                        for (int i = 0; i < 1024; i += 0x40) {
+                            byte[] d = shared ? app.proto.sharedRead(pos + i, 0x40) : app.proto.eepromRead(pos + i, 0x40);
+                            System.arraycopy(d, 0, raw, i, Math.min(0x40, d.length));
+                            p.on(8 + i * 90 / 1024, "读 0x" + Integer.toHexString(pos + i).toUpperCase());
+                        }
+                        boolean anyInk = false;
+                        for (int i = 0; i < 1024 && !anyInk; i++) if (raw[i] != 0 && raw[i] != (byte) 0xFF) anyInk = true;
+                        cache = Share.unpackImage(raw);
+                        final boolean blank = !anyInk;
+                        final int where = pos;
+                        app.runOnUiThread(new Runnable() {
+                            @Override public void run() {
+                                rebuildFromCache();
+                                if (tip != null) tip.setText("已从电台读出开机图（0x" + Integer.toHexString(where).toUpperCase() + "）。改完再点写入才会覆盖。");
+                                Ui.toast(app, blank ? "读到了，但这一区像空白图" : "已读出电台开机图");
+                            }
+                        });
+                        p.on(100, "完成");
+                    }
+                }, null, new Main.TaskFail() {
+                    @Override public void run(String msg) { Ui.alert(app, "读取失败", msg); }
+                });
+            }
+        });
     }
 
     private void doWrite() {
